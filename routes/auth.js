@@ -103,6 +103,20 @@ async function verificarTitularMoreschi(req, res, next) {
 }
 router.get('/moreschi/clave-maestra', verificarTitularMoreschi, maestra.mostrar);
 router.put('/moreschi/clave-maestra', verificarTitularMoreschi, maestra.guardar);
+router.get('/moreschi/busqueda-rapida', verificarTitularMoreschi, async (req,res) => {
+  try {
+    const r = await pool.query('SELECT busqueda_rapida FROM public.ivan_moreschi_clave_maestra WHERE mayorista_id=23');
+    res.json({habilitada: r.rows[0]?.busqueda_rapida === true});
+  } catch { res.status(503).json({mensaje:'No se pudo consultar la configuración.'}); }
+});
+router.put('/moreschi/busqueda-rapida', verificarTitularMoreschi, async (req,res) => {
+  if (typeof req.body?.habilitada !== 'boolean') return res.sendStatus(400);
+  try {
+    const r = await pool.query('UPDATE public.ivan_moreschi_clave_maestra SET busqueda_rapida=$1 WHERE mayorista_id=23',[req.body.habilitada]);
+    if (!r.rowCount) return res.status(409).json({mensaje:'Primero guardá la clave maestra.'});
+    res.sendStatus(204);
+  } catch { res.status(503).json({mensaje:'No se pudo guardar la configuración.'}); }
+});
 
 router.post('/login-cliente', async (req, res) => {
   const { cuit, codigo, clave } = req.body;

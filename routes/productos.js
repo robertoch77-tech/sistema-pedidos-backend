@@ -252,6 +252,31 @@ function seleccionIva(campo) {
   return campo ? `, "${campo}" AS iva_producto` : ', NULL::numeric AS iva_producto';
 }
 
+// Índice liviano de búsqueda para el catálogo del cliente Moreschi.
+router.get('/:mayorista_id/indice-busqueda', async (req, res) => {
+  if (Number(req.params.mayorista_id) !== 23 || !req.ivanSesionCosto?.cliente) return res.sendStatus(403);
+  try {
+    const cfg = await pool.query('SELECT busqueda_rapida FROM public.ivan_moreschi_clave_maestra WHERE mayorista_id=23');
+    if (!cfg.rows[0]?.busqueda_rapida) return res.sendStatus(403);
+    const db = await getConexionMayorista(23);
+    if (!db) return res.sendStatus(503);
+    const obs = await tieneObsProducto(db, 23);
+    const resultado = await db.query(`SELECT id_producto, cod_producto, des_producto, des_producto_marca,
+      des_producto_rubro, des_producto_tipo ${obs ? ', obs_producto' : ''}
+      FROM "viewProductos" ORDER BY des_producto ASC, id_producto ASC`);
+    res.set('Cache-Control', 'no-store');
+    res.json(resultado.rows);
+  } catch { res.status(503).json({ mensaje: 'No se pudo actualizar la lista de productos.' }); }
+});
+
+router.get('/:mayorista_id/busqueda-rapida-habilitada', async (req,res) => {
+  if (Number(req.params.mayorista_id) !== 23 || !req.ivanSesionCosto?.cliente) return res.sendStatus(403);
+  try {
+    const r=await pool.query('SELECT busqueda_rapida FROM public.ivan_moreschi_clave_maestra WHERE mayorista_id=23');
+    res.set('Cache-Control','no-store').json({habilitada:r.rows[0]?.busqueda_rapida === true});
+  } catch { res.status(503).json({mensaje:'No se pudo consultar la configuración.'}); }
+});
+
 // Opciones para los selectores de marca / rubro / tipo
 // Acepta ?marca=X para filtrar rubros, y ?marca=X&rubro=Y para filtrar tipos
 router.get('/:mayorista_id/opciones', async (req, res) => {
