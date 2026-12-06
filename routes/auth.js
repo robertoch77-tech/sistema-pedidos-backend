@@ -3,6 +3,7 @@ const router = express.Router();
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const pool = require('../db');
+const maestra = require('../services/claveMaestraMoreschi');
 const conexionCompartida = require('../services/conexionMayorista');
 const { registrarInicio, sinInterrumpir } = require('../services/actividadAccesos');
 const { guardarDescuentoItems } = require('../services/descuentoClienteIvan');
@@ -87,6 +88,22 @@ router.post('/login', async (req, res) => {
   }
 });
 
+async function verificarTitularMoreschi(req, res, next) {
+  res.set('Cache-Control', 'no-store');
+  const token = /^Bearer (\S+)$/.exec(req.headers.authorization || '')?.[1];
+  let sesion;
+  try { sesion = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] }); }
+  catch { return res.sendStatus(401); }
+  if (sesion.tipo !== undefined || Number(sesion.id) !== 23 || !sesion.exp || typeof sesion.email !== 'string') return res.sendStatus(403);
+  try {
+    const cuenta = await pool.query('SELECT 1 FROM mayoristas WHERE id=23 AND activo AND email=$1', [sesion.email]);
+    if (!cuenta.rowCount) return res.sendStatus(403);
+    return next();
+  } catch { return res.sendStatus(503); }
+}
+router.get('/moreschi/clave-maestra', verificarTitularMoreschi, maestra.mostrar);
+router.put('/moreschi/clave-maestra', verificarTitularMoreschi, maestra.guardar);
+
 router.post('/login-cliente', async (req, res) => {
   const { cuit, codigo, clave } = req.body;
   try {
@@ -106,12 +123,18 @@ router.post('/login-cliente', async (req, res) => {
     guardarDescuentoItems(conexion.mayorista_id, cliente.doc_cliente, cliente.porcentaje_descuento_items);
 
     const cfg = await pool.query(
-      'SELECT pedir_clave, mostrar_precios, mostrar_stock FROM mayoristas WHERE codigo = $1',
+      'SELECT id, activo, pedir_clave, mostrar_precios, mostrar_stock FROM mayoristas WHERE codigo = $1',
       [codigo]
     );
     const pedirClave = cfg.rows[0]?.pedir_clave === true;
 
-    if (pedirClave) {
+    const esMoreschi = Number(conexion.mayorista_id) === 23 && Number(cfg.rows[0]?.id) === 23 && cfg.rows[0]?.activo === true;
+    const solicitaMaestra = req.body.usar_maestra === true;
+    if (solicitaMaestra && !(esMoreschi && await maestra.coincide(clave))) {
+      return res.status(401).json({ mensaje: 'Clave incorrecta' });
+    }
+
+    if (pedirClave && !solicitaMaestra) {
       const claveRow = await pool.query(
         'SELECT clave FROM claves_clientes WHERE mayorista_codigo = $1 AND cuit = $2',
         [codigo, cuit]
@@ -120,19 +143,21 @@ router.post('/login-cliente', async (req, res) => {
 
       if (!tieneClave) {
         if (!clave) {
-          return res.json({ requiere_clave: true, primera_vez: true });
+          return res.json({ requiere_clave: true, primera_vez: true, ...(esMoreschi && { admite_maestra: true }) });
         }
-        const hash = await bcrypt.hash(clave, 10);
-        await pool.query(
-          'INSERT INTO claves_clientes (mayorista_codigo, cuit, clave) VALUES ($1, $2, $3)',
-          [codigo, cuit, hash]
-        );
+        if (!(esMoreschi && await maestra.coincide(clave))) {
+          const hash = await bcrypt.hash(clave, 10);
+          await pool.query(
+            'INSERT INTO claves_clientes (mayorista_codigo, cuit, clave) VALUES ($1, $2, $3)',
+            [codigo, cuit, hash]
+          );
+        }
       } else {
         if (!clave) {
           return res.json({ requiere_clave: true, primera_vez: false });
         }
         const ok = await bcrypt.compare(clave, claveRow.rows[0].clave);
-        if (!ok) {
+        if (!ok && !(esMoreschi && await maestra.coincide(clave))) {
           return res.status(401).json({ mensaje: 'Clave incorrecta' });
         }
       }

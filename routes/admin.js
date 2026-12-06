@@ -830,6 +830,11 @@ router.delete('/mayoristas/:id/precios-custom/:cuit/:productoId', checkAdmin, as
 router.use('/imagenes-propias', checkAdmin, require('./admin-imagenes'));
 router.use('/funciones-catalogo', checkAdmin, require('./admin-funciones-catalogo'));
 
+router.get('/moreschi/clave-maestra', (req,res,next) => {
+  if (!req.headers['x-admin-token'] || req.headers['x-admin-secret']) return res.sendStatus(403);
+  next();
+}, checkAdmin, require('../services/claveMaestraMoreschi').mostrar);
+
 module.exports = router;
 
 /*
