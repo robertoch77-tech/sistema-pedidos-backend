@@ -96,6 +96,7 @@ router.post('/:cliente_id', verificarClienteId, async (req, res) => {
     municipal_pct      = 0,
     municipal_monto    = 0,
     percepciones_total = 0,
+    conceptos_adicionales = {},
   } = req.body;
 
   if (!n(total)) {
@@ -112,10 +113,10 @@ router.post('/:cliente_id', verificarClienteId, async (req, res) => {
           perc_iva_pct, perc_iva_monto,
           iibb_pct, iibb_monto,
           municipal_pct, municipal_monto,
-          percepciones_total,
+          percepciones_total, conceptos_adicionales,
           creado_en, modificado_en)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pendiente',$10,
-               $11,$12,$13,$14,$15,$16,$17,$18,$19,now(),now())
+               $11,$12,$13,$14,$15,$16,$17,$18,$19,$20::jsonb,now(),now())
        RETURNING id`,
       [
         cliente_id,
@@ -137,6 +138,7 @@ router.post('/:cliente_id', verificarClienteId, async (req, res) => {
         n(municipal_pct).toFixed(4),
         n(municipal_monto).toFixed(4),
         n(percepciones_total).toFixed(4),
+        JSON.stringify(conceptos_adicionales),
       ]
     );
     const compra_id = compraRes.rows[0].id;
@@ -147,7 +149,7 @@ router.post('/:cliente_id', verificarClienteId, async (req, res) => {
         const cantidad      = n(it.cantidad);
         const precio        = n(it.precio_unitario);
         const dto           = n(it.dto);
-        const alicuota      = n(it.alicuota_iva) || 21;
+        const alicuota      = it.alicuota_iva == null || it.alicuota_iva === '' ? 21 : n(it.alicuota_iva);
         const neto          = precio * cantidad * (1 - dto / 100);
         const iva_item      = neto * (alicuota / 100);
         const subtotal_item = neto;

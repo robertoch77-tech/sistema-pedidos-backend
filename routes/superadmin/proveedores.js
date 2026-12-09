@@ -180,6 +180,22 @@ router.get('/:cliente_id', verificarClienteId, async (req, res) => {
 });
 
 // ─── GET DETALLE ──────────────────────────────────────────────
+router.put('/:cliente_id/:id/impuestos', verificarClienteId, async (req, res) => {
+  const campos = ['perc_iva_pct', 'perc_iibb_pct', 'perc_municipal_pct'];
+  const valores = campos.map(campo => req.body[campo] === '' || req.body[campo] == null ? null : Number(req.body[campo]));
+  if (valores.some(valor => valor !== null && (!Number.isFinite(valor) || valor < 0 || valor > 100))) {
+    return res.status(400).json({ mensaje: 'Los porcentajes deben estar entre 0 y 100.' });
+  }
+  try {
+    const resultado = await pool.query(
+      'UPDATE proveedores SET perc_iva_pct=$3, perc_iibb_pct=$4, perc_municipal_pct=$5, ingresos_brutos=$6, registro_municipal=$7 WHERE cliente_id=$1 AND id=$2 RETURNING id',
+      [req.params.cliente_id, req.params.id, ...valores, String(req.body.ingresos_brutos || ''), String(req.body.registro_municipal || '')]
+    );
+    if (!resultado.rowCount) return res.status(404).json({ mensaje: 'Proveedor no encontrado.' });
+    res.json({ ok: true });
+  } catch { res.status(500).json({ mensaje: 'No se pudieron guardar los datos impositivos.' }); }
+});
+
 router.get('/:cliente_id/:id', verificarClienteId, async (req, res) => {
   try {
     const { cliente_id, id } = req.params;

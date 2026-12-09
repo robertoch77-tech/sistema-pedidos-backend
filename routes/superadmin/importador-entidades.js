@@ -200,13 +200,32 @@ router.post('/proveedores/:clienteId/analizar', verificarClienteId, upload.singl
   }
 });
 
+// El mapeo se conserva; la revisión permite elegir una ficha existente por fila.
+router.post('/proveedores/:clienteId/revisar-vinculos', verificarClienteId, upload.single('archivo'), async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ mensaje: 'No se recibió archivo.' });
+    const mapeo = JSON.parse(req.body.mapeo || '{}');
+    const encabezado = req.body.filaEncabezado == null ? null : Number(req.body.filaEncabezado);
+    const { columnas, dataFilas, colPosMap } = analizarArchivo(req.file.buffer, encabezado);
+    const existentes = await pool.query('SELECT id,nombre,cuit FROM proveedores WHERE cliente_id=$1 AND activo=true ORDER BY nombre', [req.params.clienteId]);
+    const filas = dataFilas.map((fila, indice) => ({ indice, ...buildFila(fila, mapeo, columnas, colPosMap) }));
+    res.json({ filas, proveedores: existentes.rows });
+  } catch { res.status(400).json({ mensaje: 'No se pudo revisar el archivo.' }); }
+});
+
 // POST /proveedores/:clienteId/importar
 router.post('/proveedores/:clienteId/importar', verificarClienteId, upload.single('archivo'), async (req, res) => {
   const { clienteId } = req.params;
-  let mapeo, conflicto;
+  let mapeo, conflicto, vinculos;
   try {
     mapeo     = JSON.parse(req.body.mapeo || '{}');
     conflicto = req.body.conflicto || 'actualizar';
+    vinculos = JSON.parse(req.body.vinculos || '{}');
+    if (!vinculos || typeof vinculos !== 'object' || Array.isArray(vinculos)) throw new Error('Vínculos inválidos');
+    const elegidos = Object.values(vinculos).filter(Boolean).map(String);
+    if (elegidos.some(id => !/^[1-9]\d*$/.test(id)) || new Set(elegidos).size !== elegidos.length) {
+      return res.status(400).json({ mensaje: 'Cada ficha debe elegirse una sola vez.' });
+    }
   } catch {
     return res.status(400).json({ mensaje: 'mapeo JSON inválido' });
   }
@@ -218,14 +237,18 @@ router.post('/proveedores/:clienteId/importar', verificarClienteId, upload.singl
     const filaEncabezadoManual = req.body.filaEncabezado != null ? parseInt(req.body.filaEncabezado) : null;
     const { columnas, dataFilas, colPosMap } = analizarArchivo(req.file.buffer, filaEncabezadoManual);
 
-    for (const fila of dataFilas) {
+    for (const [indice, fila] of dataFilas.entries()) {
       try {
         const d = buildFila(fila, mapeo, columnas, colPosMap);
         const nombre = d.nombre || '';
         const cuit   = d.cuit   || '';
         if (!nombre) { errores++; continue; }
 
-        const existeRes = await pool.query(
+        const elegido = vinculos[String(indice)];
+        const existeRes = elegido ? await pool.query(
+          'SELECT id, nombre FROM proveedores WHERE cliente_id=$1 AND id=$2 AND activo=true',
+          [clienteId, elegido]
+        ) : await pool.query(
           `SELECT id FROM proveedores
            WHERE cliente_id = $1
              AND CASE WHEN $2 != '' THEN cuit = $2
@@ -233,22 +256,23 @@ router.post('/proveedores/:clienteId/importar', verificarClienteId, upload.singl
            LIMIT 1`,
           [clienteId, cuit, nombre]
         );
+        if (elegido && !existeRes.rows.length) { errores++; continue; }
 
         if (existeRes.rows.length > 0) {
-          if (conflicto === 'saltar') { saltados++; continue; }
+          if (!elegido && conflicto === 'saltar') { saltados++; continue; }
           await pool.query(
             `UPDATE proveedores SET
                nombre            = $1,
-               cuit              = $2,
+               cuit              = CASE WHEN $20 THEN COALESCE(NULLIF($2,''),cuit) ELSE $2 END,
                nombre_corto      = COALESCE(NULLIF($3,''), nombre_corto),
-               email             = $4,
-               telefono          = $5,
-               whatsapp          = $6,
-               direccion         = $7,
-               ciudad            = $8,
-               provincia         = $9,
-               contacto_nombre   = $10,
-               contacto_cargo    = $11,
+               email             = CASE WHEN $20 THEN COALESCE(NULLIF($4,''),email) ELSE $4 END,
+               telefono          = CASE WHEN $20 THEN COALESCE(NULLIF($5,''),telefono) ELSE $5 END,
+               whatsapp          = CASE WHEN $20 THEN COALESCE(NULLIF($6,''),whatsapp) ELSE $6 END,
+               direccion         = CASE WHEN $20 THEN COALESCE(NULLIF($7,''),direccion) ELSE $7 END,
+               ciudad            = CASE WHEN $20 THEN COALESCE(NULLIF($8,''),ciudad) ELSE $8 END,
+               provincia         = CASE WHEN $20 THEN COALESCE(NULLIF($9,''),provincia) ELSE $9 END,
+               contacto_nombre   = CASE WHEN $20 THEN COALESCE(NULLIF($10,''),contacto_nombre) ELSE $10 END,
+               contacto_cargo    = CASE WHEN $20 THEN COALESCE(NULLIF($11,''),contacto_cargo) ELSE $11 END,
                condicion_iva     = COALESCE(NULLIF($12,''), condicion_iva),
                notas             = COALESCE(NULLIF($13,''), notas),
                descuento_general = COALESCE(NULLIF($14,'')::numeric, descuento_general),
@@ -256,9 +280,14 @@ router.post('/proveedores/:clienteId/importar', verificarClienteId, upload.singl
                plazo_pago_dias   = COALESCE(NULLIF($16,'')::int, plazo_pago_dias),
                codigo_postal     = COALESCE(NULLIF($17,''), codigo_postal),
                sitio_web         = COALESCE(NULLIF($18,''), sitio_web),
+               perc_iva_pct = COALESCE(NULLIF($21,'')::numeric, perc_iva_pct),
+               perc_iibb_pct = COALESCE(NULLIF($22,'')::numeric, perc_iibb_pct),
+               perc_municipal_pct = COALESCE(NULLIF($23,'')::numeric, perc_municipal_pct),
+               ingresos_brutos = COALESCE(NULLIF($24,''), ingresos_brutos),
+               registro_municipal = COALESCE(NULLIF($25,''), registro_municipal),
                modificado_en     = now()
              WHERE id = $19`,
-            [nombre, cuit,
+            [elegido ? existeRes.rows[0].nombre : nombre, cuit,
              d.nombre_corto     || '',
              d.email            || '',
              d.telefono         || '',
@@ -275,7 +304,9 @@ router.post('/proveedores/:clienteId/importar', verificarClienteId, upload.singl
              d.plazo_pago_dias  || '',
              d.codigo_postal    || '',
              d.sitio_web        || '',
-             existeRes.rows[0].id]
+             existeRes.rows[0].id, Boolean(elegido),
+             d.perc_iva_pct || '', d.perc_iibb_pct || '', d.perc_municipal_pct || '',
+             d.ingresos_brutos || '', d.registro_municipal || '']
           );
           actualizados++;
         } else {
@@ -287,11 +318,11 @@ router.post('/proveedores/:clienteId/importar', verificarClienteId, upload.singl
                 contacto_nombre, contacto_cargo,
                 condicion_iva, notas,
                 descuento_general, limite_credito, plazo_pago_dias,
-                codigo_postal, sitio_web,
+                codigo_postal, sitio_web, perc_iva_pct, perc_iibb_pct, perc_municipal_pct, ingresos_brutos, registro_municipal,
                 activo, creado_en)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,
                      NULLIF($15,'')::numeric, NULLIF($16,'')::numeric, NULLIF($17,'')::int,
-                     $18, $19,
+                     $18, $19, NULLIF($20,'')::numeric, NULLIF($21,'')::numeric, NULLIF($22,'')::numeric, $23, $24,
                      true, now())`,
             [clienteId, nombre, cuit,
              d.nombre_corto     || '',
@@ -309,7 +340,9 @@ router.post('/proveedores/:clienteId/importar', verificarClienteId, upload.singl
              d.limite_credito   || '',
              d.plazo_pago_dias  || '',
              d.codigo_postal    || '',
-             d.sitio_web        || '']
+             d.sitio_web        || '',
+             d.perc_iva_pct || '', d.perc_iibb_pct || '', d.perc_municipal_pct || '',
+             d.ingresos_brutos || '', d.registro_municipal || '']
           );
           importados++;
         }
