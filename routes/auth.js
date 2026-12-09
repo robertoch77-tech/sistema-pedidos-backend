@@ -105,15 +105,14 @@ router.get('/moreschi/clave-maestra', verificarTitularMoreschi, maestra.mostrar)
 router.put('/moreschi/clave-maestra', verificarTitularMoreschi, maestra.guardar);
 router.get('/moreschi/busqueda-rapida', verificarTitularMoreschi, async (req,res) => {
   try {
-    const r = await pool.query('SELECT busqueda_rapida FROM public.ivan_moreschi_clave_maestra WHERE mayorista_id=23');
-    res.json({habilitada: r.rows[0]?.busqueda_rapida === true});
+    const r = await pool.query('SELECT habilitada FROM public.ivan_moreschi_busqueda_config WHERE mayorista_id=23');
+    res.set('Cache-Control','no-store').json({habilitada: r.rows[0]?.habilitada === true});
   } catch { res.status(503).json({mensaje:'No se pudo consultar la configuración.'}); }
 });
 router.put('/moreschi/busqueda-rapida', verificarTitularMoreschi, async (req,res) => {
   if (typeof req.body?.habilitada !== 'boolean') return res.sendStatus(400);
   try {
-    const r = await pool.query('UPDATE public.ivan_moreschi_clave_maestra SET busqueda_rapida=$1 WHERE mayorista_id=23',[req.body.habilitada]);
-    if (!r.rowCount) return res.status(409).json({mensaje:'Primero guardá la clave maestra.'});
+    await pool.query('INSERT INTO public.ivan_moreschi_busqueda_config (mayorista_id,habilitada) VALUES (23,$1) ON CONFLICT (mayorista_id) DO UPDATE SET habilitada=EXCLUDED.habilitada',[req.body.habilitada]);
     res.sendStatus(204);
   } catch { res.status(503).json({mensaje:'No se pudo guardar la configuración.'}); }
 });

@@ -256,8 +256,8 @@ function seleccionIva(campo) {
 router.get('/:mayorista_id/indice-busqueda', async (req, res) => {
   if (Number(req.params.mayorista_id) !== 23 || !req.ivanSesionCosto?.cliente) return res.sendStatus(403);
   try {
-    const cfg = await pool.query('SELECT busqueda_rapida FROM public.ivan_moreschi_clave_maestra WHERE mayorista_id=23');
-    if (!cfg.rows[0]?.busqueda_rapida) return res.sendStatus(403);
+    const cfg = await pool.query('SELECT habilitada FROM public.ivan_moreschi_busqueda_config WHERE mayorista_id=23');
+    if (!cfg.rows[0]?.habilitada) return res.sendStatus(403);
     const db = await getConexionMayorista(23);
     if (!db) return res.sendStatus(503);
     const obs = await tieneObsProducto(db, 23);
@@ -272,8 +272,8 @@ router.get('/:mayorista_id/indice-busqueda', async (req, res) => {
 router.get('/:mayorista_id/busqueda-rapida-habilitada', async (req,res) => {
   if (Number(req.params.mayorista_id) !== 23 || !req.ivanSesionCosto?.cliente) return res.sendStatus(403);
   try {
-    const r=await pool.query('SELECT busqueda_rapida FROM public.ivan_moreschi_clave_maestra WHERE mayorista_id=23');
-    res.set('Cache-Control','no-store').json({habilitada:r.rows[0]?.busqueda_rapida === true});
+    const r=await pool.query('SELECT habilitada FROM public.ivan_moreschi_busqueda_config WHERE mayorista_id=23');
+    res.set('Cache-Control','no-store').json({habilitada:r.rows[0]?.habilitada === true});
   } catch { res.status(503).json({mensaje:'No se pudo consultar la configuración.'}); }
 });
 
