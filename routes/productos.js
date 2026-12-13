@@ -297,6 +297,32 @@ router.get('/:mayorista_id/opciones', async (req, res) => {
       return r.rows.map(x => x.valor);
     };
 
+    // Opciones dependientes del catálogo RSC, sin paginar ni consultar precios.
+    if (mayorista_id === '23' && req.query.contexto === 'catalogo') {
+      const busqueda = String(req.query.busqueda || '');
+      const conObsProducto = !!busqueda.trim() && await tieneObsProducto(poolExterno, mayorista_id);
+      const condiciones = [];
+      const params = [];
+      let i = 1;
+      if (busqueda.trim() !== '') {
+        const palabras = normalizar(busqueda).trim().split(/\s+/).filter(p => p);
+        for (const palabra of palabras) {
+          condiciones.push(`(cod_producto ILIKE $${i}
+            OR des_producto ILIKE $${i}
+            OR des_producto_marca ILIKE $${i}
+            OR des_producto_rubro ILIKE $${i}
+            ${conObsProducto ? `OR obs_producto ILIKE $${i}` : ''})`);
+          params.push(`%${palabra}%`);
+          i++;
+        }
+      }
+      if (marca) { condiciones.push(`des_producto_marca ILIKE $${i}`); params.push(normalizar(marca)); i++; }
+      if (rubro) { condiciones.push(`des_producto_rubro ILIKE $${i}`); params.push(normalizar(rubro)); i++; }
+      const tipos = await distinct('des_producto_tipo', condiciones, params);
+      const rubros = marca ? await distinct('des_producto_rubro', ['des_producto_marca ILIKE $1'], [normalizar(marca)]) : await distinct('des_producto_rubro');
+      return res.json({ tipos, rubros, contexto: 'catalogo' });
+    }
+
     // Marcas: siempre la lista completa
     const marcas = await distinct('des_producto_marca');
 
