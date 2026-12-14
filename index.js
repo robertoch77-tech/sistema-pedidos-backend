@@ -66,6 +66,7 @@ app.use(cors({
   credentials: true,
 }));
 app.use('/api/descuentos-comerciales', express.json({limit:'4mb'}));
+app.use(/^\/api\/superadmin\/importador\/(alcance-productos|actualizar-masivo|ajuste-porcentaje|productos|recalcular-precios\/\d+\/(revisar|aplicar))\/?$/, express.json({limit:'4mb'}));
 app.use(express.json());
 
 app.use(mongoSanitize());

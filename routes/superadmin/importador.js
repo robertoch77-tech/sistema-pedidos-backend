@@ -713,6 +713,16 @@ function filtrosProductos(cliente_id, filtros) {
   return {values, where};
 }
 
+const alcanceProductos = require('./alcance-productos');
+router.post('/alcance-productos', verificarClienteIdBody, async (req, res) => {
+  try {
+    const {cliente_id, grupo} = req.body;
+    res.json(await alcanceProductos.consultar(pool, cliente_id, grupo || {}, filtrosProductos));
+  } catch (err) {
+    if (!alcanceProductos.error(res, err)) res.status(500).json({mensaje:'No se pudo revisar el grupo.'});
+  }
+});
+
 require('./recalcular-precios')(router, pool, verificarClienteId, filtrosProductos, resolverMapeoFila);
 
 router.get('/productos/:cliente_id', verificarClienteId, async (req, res) => {
@@ -1012,6 +1022,7 @@ router.delete('/productos/:cliente_id/:id', verificarClienteId, async (req, res)
 // ENDPOINT 10 — DELETE /productos  (eliminar masivo por IDs o filtros)
 // ═══════════════════════════════════════════════════════════════
 router.delete('/productos', verificarClienteIdBody, async (req, res) => {
+  let op;
   try {
     const { cliente_id, clave_usuario, ids, buscar, proveedor_id, marca, rubro, activo,
             fecha_desde, fecha_hasta, fecha_tipo } = req.body;
@@ -1027,6 +1038,13 @@ router.delete('/productos', verificarClienteIdBody, async (req, res) => {
       return res.status(403).json({ mensaje: 'Clave del usuario del sistema incorrecta' });
     }
 
+    if (req.body.grupo) {
+      op = await alcanceProductos.abrir(pool, req.body, filtrosProductos, true);
+      await fijarRegistro(op.db, registroProducto('eliminacion', 'Eliminar productos'));
+      const resultado = await op.db.query('DELETE FROM productos_propios WHERE cliente_id=$1 AND id=ANY($2::bigint[])', [cliente_id, op.ids]);
+      await alcanceProductos.cerrar(op, resultado.rowCount, true);
+      return res.json({ok:true, eliminados:resultado.rowCount});
+    }
     let query, vals;
 
     if (ids && Array.isArray(ids) && ids.length > 0) {
@@ -1056,6 +1074,8 @@ router.delete('/productos', verificarClienteIdBody, async (req, res) => {
     const r = await escribirProducto(pool, registroProducto('eliminacion', 'Eliminar productos'), query, vals);
     res.json({ ok: true, eliminados: r.rowCount });
   } catch (err) {
+    await alcanceProductos.cancelar(op);
+    if (alcanceProductos.error(res, err, op)) return;
     console.error('DELETE /productos error:', err.message);
     if (err.code === '23503') {
       return res.status(400).json({ error: 'No se puede eliminar: uno o más productos tienen ventas asociadas.' });
@@ -2472,12 +2492,16 @@ router.put('/actualizar-precios-v2', verificarClienteIdBody, async (req, res) =>
 // PUT /actualizar-masivo
 // ═══════════════════════════════════════════════════════════════
 router.put('/actualizar-masivo', verificarClienteIdBody, async (req, res) => {
+  let op;
   try {
-    const { cliente_id, ids, campo, valor } = req.body;
+    const { cliente_id, ids: entrada, campo, valor } = req.body;
     const PERMITIDOS = ['marca','rubro','dto_1','dto_2','dto_3','utilidad_1','utilidad_2','utilidad_3','precio_costo','alicuota_iva','activo','unidad_medida','stock_minimo'];
     if (!PERMITIDOS.includes(campo)) return res.status(400).json({ mensaje: 'Campo no permitido' });
+    if (req.body.grupo) op = await alcanceProductos.abrir(pool, req.body, filtrosProductos);
+    const ids = op ? op.ids : entrada;
+    const conexion = op ? op.db : pool;
     if (!Array.isArray(ids) || !ids.length) return res.status(400).json({ mensaje: 'IDs requeridos' });
-    const prevRes = await pool.query(
+    const prevRes = await conexion.query(
       `SELECT id, codigo, descripcion, ${campo} as valor_actual FROM productos_propios WHERE id=ANY($1) AND cliente_id=$2`,
       [ids, cliente_id]
     );
@@ -2485,9 +2509,11 @@ router.put('/actualizar-masivo', verificarClienteIdBody, async (req, res) => {
     const afectaPrecio = CAMPOS_PRECIO.includes(campo);
     const registro = registroProducto('edicion_masiva', 'Acción masiva: ' + campo);
 
+    if (op) await fijarRegistro(op.db, registro);
+    const escribir = (sql, valores) => op ? op.db.query(sql, valores) : escribirProducto(pool, registro, sql, valores);
     if (afectaPrecio) {
       // Recalcular precios de venta para cada producto afectado
-      const prodsRes = await pool.query(
+      const prodsRes = await conexion.query(
         `SELECT id, precio_costo, dto_1, dto_2, dto_3, imp_1, imp_2, alicuota_iva, utilidad_1, utilidad_2, utilidad_3
          FROM productos_propios WHERE id=ANY($1) AND cliente_id=$2`,
         [ids, cliente_id]
@@ -2505,15 +2531,16 @@ router.put('/actualizar-masivo', verificarClienteIdBody, async (req, res) => {
         const pv1 = pcF * (1+i1/100) * (1+i2/100) * (1+iva/100) * (u1>0 ? (1+u1/100) : 1);
         const pv2 = pcF * (1+i1/100) * (1+i2/100) * (1+iva/100) * (u2>0 ? (1+u2/100) : 1);
         const pv3 = pcF * (1+i1/100) * (1+i2/100) * (1+iva/100) * (u3>0 ? (1+u3/100) : 1);
-        await escribirProducto(pool, registro,
+        const cambio = await escribir(
           `UPDATE productos_propios SET ${campo}=$1, precio_costo_final=$2,
              precio_venta_1=$3, precio_venta_2=$4, precio_venta_3=$5, precio_venta_final=$3,
              modificado_en=now()
            WHERE id=$6 AND cliente_id=$7`,
           [valor, pcF, pv1, pv2, pv3, p.id, cliente_id]
         );
-        actualizados++;
+        actualizados += cambio.rowCount;
       }
+      const resumen = op ? await alcanceProductos.cerrar(op, actualizados) : {actualizados};
       for (const prev of prevRes.rows) {
         registrarCambios({
           cliente_id, producto_id: prev.id,
@@ -2523,12 +2550,13 @@ router.put('/actualizar-masivo', verificarClienteIdBody, async (req, res) => {
           origen: `Acción masiva: ${campo}`
         });
       }
-      res.json({ ok: true, actualizados });
+      res.json({ ok: true, ...resumen });
     } else {
-      const r = await escribirProducto(pool, registro,
+      const r = await escribir(
         `UPDATE productos_propios SET ${campo}=$1, modificado_en=now() WHERE id=ANY($2) AND cliente_id=$3`,
         [valor, ids, cliente_id]
       );
+      const resumen = op ? await alcanceProductos.cerrar(op, r.rowCount) : {actualizados:r.rowCount};
       for (const prev of prevRes.rows) {
         registrarCambios({
           cliente_id, producto_id: prev.id,
@@ -2538,9 +2566,11 @@ router.put('/actualizar-masivo', verificarClienteIdBody, async (req, res) => {
           origen: `Acción masiva: ${campo}`
         });
       }
-      res.json({ ok: true, actualizados: r.rowCount });
+      res.json({ ok: true, ...resumen });
     }
   } catch (err) {
+    await alcanceProductos.cancelar(op);
+    if (alcanceProductos.error(res, err, op)) return;
     console.error('PUT /actualizar-masivo error:', err.message);
     res.status(500).json({ mensaje: 'Error', detalle: err.message });
   }
@@ -2555,15 +2585,19 @@ router.put('/actualizar-masivo', verificarClienteIdBody, async (req, res) => {
 // confirmar=true  → calcular y guardar
 // ═══════════════════════════════════════════════════════════════
 router.put('/ajuste-porcentaje', verificarClienteIdBody, async (req, res) => {
+  let op;
   try {
-    const { cliente_id, ids, tipo, porcentaje, utilidad_anterior, utilidad_nueva, confirmar } = req.body;
+    const { cliente_id, ids: entrada, tipo, porcentaje, utilidad_anterior, utilidad_nueva, confirmar } = req.body;
 
     const TIPOS = ['aumento_costo', 'descuento_costo', 'cambio_utilidad'];
     if (!TIPOS.includes(tipo)) return res.status(400).json({ mensaje: 'Tipo inválido' });
+    if (req.body.grupo) op = await alcanceProductos.abrir(pool, req.body, filtrosProductos);
+    const ids = op ? op.ids : entrada;
+    const conexion = op ? op.db : pool;
     if (!Array.isArray(ids) || !ids.length) return res.status(400).json({ mensaje: 'IDs requeridos' });
     if (!cliente_id) return res.status(400).json({ mensaje: 'cliente_id requerido' });
 
-    const productosRes = await pool.query(
+    const productosRes = await conexion.query(
       `SELECT id, codigo, descripcion,
               precio_costo, dto_1, dto_2, dto_3,
               imp_1, imp_2, alicuota_iva,
@@ -2574,6 +2608,7 @@ router.put('/ajuste-porcentaje', verificarClienteIdBody, async (req, res) => {
     );
 
     const productos = productosRes.rows;
+    if (op && productos.length !== ids.length) throw new Error('Grupo incompleto');
     if (!productos.length) return res.status(404).json({ mensaje: 'No se encontraron productos' });
 
     const calcPcFinal = (pc, d1, d2, d3) =>
@@ -2634,14 +2669,16 @@ router.put('/ajuste-porcentaje', verificarClienteIdBody, async (req, res) => {
     }
 
     // Si confirmar=true, guardar en DB
+    let resumen;
     if (confirmar) {
       const registro = registroProducto('ajuste_porcentaje', `${tipo === 'aumento_costo' ? 'Aumento' : tipo === 'descuento_costo' ? 'Descuento' : 'Cambio utilidad'} ${porcentaje || ''}%`);
-      const client = await pool.connect();
+      const client = op ? op.db : await pool.connect();
       try {
-        await client.query('BEGIN');
+        if (!op) await client.query('BEGIN');
+        let escritos = 0;
         await fijarRegistro(client, registro);
         for (const r of resultados) {
-          await client.query(
+          const cambio = await client.query(
             `UPDATE productos_propios
              SET precio_costo=$1, precio_costo_final=$2,
                  utilidad_1=$3, utilidad_2=$4, utilidad_3=$5,
@@ -2655,8 +2692,10 @@ router.put('/ajuste-porcentaje', verificarClienteIdBody, async (req, res) => {
              r._pv1,
              r.id, cliente_id]
           );
+          escritos += cambio.rowCount;
         }
-        await client.query('COMMIT');
+        if (op) resumen = await alcanceProductos.cerrar(op, escritos);
+        else await client.query('COMMIT');
         for (const r of resultados) {
           const cambios = {};
           if (tipo === 'aumento_costo' || tipo === 'descuento_costo') {
@@ -2675,17 +2714,20 @@ router.put('/ajuste-porcentaje', verificarClienteIdBody, async (req, res) => {
           });
         }
       } catch (err) {
-        await client.query('ROLLBACK').catch(() => {});
+        if (!op) await client.query('ROLLBACK').catch(() => {});
         throw err;
       } finally {
-        client.release();
+        if (!op) client.release();
       }
     }
 
+    if (op && !confirmar) await alcanceProductos.cancelar(op);
     // Limpiar campos internos antes de responder
     const publicos = resultados.map(({ _pcFinalNuevo, _u1, _u2, _u3, _pv1, _pv2, _pv3, _pcNuevo, ...pub }) => pub);
-    res.json({ ok: true, actualizados: publicos.length, productos: publicos });
+    res.json({ ok: true, actualizados: publicos.length, productos: publicos, ...resumen });
   } catch (err) {
+    await alcanceProductos.cancelar(op);
+    if (alcanceProductos.error(res, err, op)) return;
     console.error('PUT /ajuste-porcentaje error:', err.message);
     res.status(500).json({ mensaje: 'Error al aplicar ajuste', detalle: err.message });
   }
